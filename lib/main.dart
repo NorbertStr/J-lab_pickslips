@@ -1,11 +1,13 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'download.dart';
 import 'importer.dart';
 import 'models.dart';
 import 'store.dart';
+import 'wake_lock.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -84,7 +86,45 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
+  static const _kWake = 'keep_screen_on_v1';
   int _tab = 0;
+  bool _keepAwake = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _restoreWakeLock();
+  }
+
+  /// Przywraca ustawienie z poprzedniego uruchomienia.
+  Future<void> _restoreWakeLock() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(_kWake) ?? false) {
+      final ok = await setWakeLock(true);
+      if (mounted) setState(() => _keepAwake = ok);
+    }
+  }
+
+  Future<void> _toggleWakeLock() async {
+    if (!wakeLockSupported) {
+      snack(context, 'Ta przeglądarka nie obsługuje blokady wygaszania ekranu.');
+      return;
+    }
+    final want = !_keepAwake;
+    final ok = await setWakeLock(want);
+    if (!mounted) return;
+    if (want && !ok) {
+      snack(context, 'Nie udało się włączyć – sprawdź tryb oszczędzania baterii.');
+      return;
+    }
+    setState(() => _keepAwake = want);
+    (await SharedPreferences.getInstance()).setBool(_kWake, want);
+    if (mounted) {
+      snack(context, want
+          ? 'Ekran nie będzie się wygaszał'
+          : 'Wygaszanie ekranu przywrócone');
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -97,6 +137,23 @@ class _HomeShellState extends State<HomeShell> {
               ? (store.title.isEmpty ? 'Pick slip' : 'Pick slip ${store.title}')
               : 'Baza produktów'),
           actions: [
+            IconButton(
+              tooltip: _keepAwake
+                  ? 'Ekran nie gaśnie – dotknij, aby wyłączyć'
+                  : 'Nie wygaszaj ekranu',
+              isSelected: _keepAwake,
+              icon: const Icon(Icons.light_mode_outlined),
+              selectedIcon: const Icon(Icons.light_mode),
+              style: _keepAwake
+                  ? IconButton.styleFrom(
+                      backgroundColor:
+                          Theme.of(context).colorScheme.primaryContainer,
+                      foregroundColor:
+                          Theme.of(context).colorScheme.onPrimaryContainer,
+                    )
+                  : null,
+              onPressed: _toggleWakeLock,
+            ),
             IconButton(
               tooltip: 'Importuj plik (CSV, XLSX, JSON)',
               icon: const Icon(Icons.upload_file),
