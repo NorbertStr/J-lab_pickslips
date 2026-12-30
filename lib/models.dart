@@ -300,7 +300,8 @@ class PalletProduct {
   }
 }
 
-enum SortMode { bySum, bySize, byLocation }
+// Zapisywany jest indeks – nowe tryby dopisuj na końcu.
+enum SortMode { bySum, bySize, byLocation, custom }
 
 class ImportResult {
   ImportResult({required this.lines, required this.products});

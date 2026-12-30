@@ -50,6 +50,12 @@ class AppStore extends ChangeNotifier {
   final Map<String, String> _slipTitles = {};
   SortMode sort = SortMode.bySum;
   bool hideDone = false;
+
+  /// Produkty z zakładki „Własne”, w kolejności użytkownika (Material ID).
+  List<String> customOrder = [];
+
+  /// Tryb edycji zakładki „Własne” (nie jest zapisywany).
+  bool editing = false;
   String query = '';
 
   SharedPreferences? _prefs;
@@ -71,6 +77,7 @@ class AppStore extends ChangeNotifier {
           for (final l in (j['lines'] as List? ?? []))
             PickLine.fromJson(l as Map<String, dynamic>),
         ];
+        customOrder = List<String>.from(j['custom'] as List? ?? const []);
       } catch (_) {/* uszkodzony zapis – start od zera */}
     }
     final p = _prefs!.getString(_kProducts);
@@ -168,6 +175,7 @@ class AppStore extends ChangeNotifier {
         'activePallet': activePalletId,
         'sort': sort.index,
         'hideDone': hideDone,
+        'custom': customOrder,
         'lines': [for (final l in lines) l.toJson()],
       }),
     );
@@ -194,6 +202,7 @@ class AppStore extends ChangeNotifier {
       lines = r.lines;
       slipId = _newSlipId();
       activePalletId = '';
+      _resetCustom();
       final m = RegExp(r'(\d{5,})').firstMatch(fileName);
       title = m?.group(1) ?? fileName.replaceAll(RegExp(r'\.[^.]+$'), '');
     }
@@ -206,6 +215,7 @@ class AppStore extends ChangeNotifier {
     title = '';
     slipId = '';
     activePalletId = '';
+    _resetCustom();
     _changed();
   }
 
@@ -288,6 +298,30 @@ class AppStore extends ChangeNotifier {
 
   void setSort(SortMode m) {
     sort = m;
+    _changed();
+  }
+
+  /// Nowy pick slip = pusta zakładka „Własne”.
+  void _resetCustom() {
+    customOrder = [];
+    editing = false;
+    if (sort == SortMode.custom) sort = SortMode.bySum;
+  }
+
+  void setEditing(bool v) {
+    editing = v;
+    notifyListeners();
+  }
+
+  /// Dodaje produkt na koniec zakładki „Własne” albo go z niej usuwa.
+  void toggleCustom(String materialId) {
+    if (!customOrder.remove(materialId)) customOrder.add(materialId);
+    _changed();
+  }
+
+  /// [to] – pozycja po wyjęciu przenoszonego elementu.
+  void moveCustom(int from, int to) {
+    customOrder.insert(to, customOrder.removeAt(from));
     _changed();
   }
 
@@ -455,9 +489,19 @@ class AppStore extends ChangeNotifier {
     ];
   }
 
+  /// Produkty z zakładki „Własne”, w kolejności użytkownika.
+  List<MaterialGroup> get customGroups {
+    final byId = {for (final g in allGroups) g.materialId: g};
+    return [
+      for (final id in customOrder)
+        if (byId[id] case final g?) g,
+    ];
+  }
+
   List<MaterialGroup> get visibleGroups {
     final q = query.trim().toUpperCase();
-    var groups = allGroups.where((g) {
+    final source = sort == SortMode.custom ? customGroups : allGroups;
+    final groups = source.where((g) {
       if (hideDone && g.allDone) return false;
       if (q.isEmpty) return true;
       return g.materialId.toUpperCase().contains(q) ||
@@ -479,6 +523,8 @@ class AppStore extends ChangeNotifier {
           g.lines.sort((a, b) => a.location.compareTo(b.location));
         }
         groups.sort((a, b) => a.lines.first.location.compareTo(b.lines.first.location));
+      case SortMode.custom:
+        break; // kolejność już ustawiona przez użytkownika
     }
     // Zakończone grupy na koniec listy.
     final open = groups.where((g) => !g.allDone).toList();
@@ -508,7 +554,8 @@ class AppStore extends ChangeNotifier {
     final rows = <List<String>>[
       ['Location ID', 'Quantity', 'UOM', 'Zrobione', 'Klasa', 'Wymiary', 'Waga', 'Material ID'],
     ];
-    for (final g in visibleGroups) {
+    // „Własne” to tylko część produktów – eksport ma objąć cały pick slip.
+    for (final g in sort == SortMode.custom ? allGroups : visibleGroups) {
       final p = g.product;
       for (final l in g.lines) {
         rows.add([

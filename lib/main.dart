@@ -400,13 +400,19 @@ class PickSlipPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (store.lines.isEmpty) return _EmptyState(store: store);
-    final groups = store.visibleGroups;
+    final custom = store.sort == SortMode.custom;
+    final reordering = store.editing && custom;
+    // Przy zmianie kolejności pokazujemy całą listę, bez filtrów.
+    final groups = reordering ? store.customGroups : store.visibleGroups;
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 820),
         child: Column(children: [
           // Poza listą, żeby wybrana paleta była widoczna przy przewijaniu.
-          PalletPicker(store: store),
+          if (store.editing)
+            _EditBar(store: store)
+          else
+            PalletPicker(store: store),
           Expanded(child: CustomScrollView(
           slivers: [
             SliverPadding(
@@ -420,24 +426,47 @@ class PickSlipPage extends StatelessWidget {
             ),
             SliverPadding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              sliver: SliverList.separated(
-                itemCount: groups.length,
-                separatorBuilder: (_, __) => const SizedBox(height: 10),
-                itemBuilder: (c, i) => GroupCard(store: store, group: groups[i]),
-              ),
+              sliver: reordering
+                  ? SliverReorderableList(
+                      itemCount: groups.length,
+                      itemBuilder: (c, i) => _EditTile(
+                        key: ValueKey(groups[i].materialId),
+                        store: store,
+                        group: groups[i],
+                        dragIndex: i,
+                      ),
+                      // Flutter podaje pozycję sprzed wyjęcia elementu.
+                      onReorder: (from, to) =>
+                          store.moveCustom(from, to > from ? to - 1 : to),
+                    )
+                  : SliverList.separated(
+                      itemCount: groups.length,
+                      separatorBuilder: (_, __) =>
+                          SizedBox(height: store.editing ? 0 : 10),
+                      itemBuilder: (c, i) => store.editing
+                          ? _EditTile(store: store, group: groups[i])
+                          : GroupCard(store: store, group: groups[i]),
+                    ),
             ),
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(12, 16, 12, 24),
               sliver: SliverToBoxAdapter(
                 child: groups.isEmpty
-                    ? const Padding(
-                        padding: EdgeInsets.all(24),
-                        child: Text('Brak pozycji do pokazania.',
+                    ? Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                            custom && store.customOrder.isEmpty
+                                ? 'Nie ma tu jeszcze produktów. Naciśnij „Edytuj” '
+                                    'i zaznacz je w innej zakładce, np. „Suma”.'
+                                : 'Brak pozycji do pokazania.',
                             textAlign: TextAlign.center),
                       )
                     : Text(
-                        'RAZEM: ${store.quantityProgress.total} szt. '
-                        'w ${store.locationsProgress.total} lokacjach',
+                        custom
+                            ? 'WŁASNE: ${groups.fold(0, (s, g) => s + g.total)} szt. '
+                                'w ${groups.fold(0, (s, g) => s + g.lines.length)} lokacjach'
+                            : 'RAZEM: ${store.quantityProgress.total} szt. '
+                                'w ${store.locationsProgress.total} lokacjach',
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.labelLarge,
                       ),
@@ -569,19 +598,27 @@ class _Controls extends StatelessWidget {
       runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        SegmentedButton<SortMode>(
-          segments: const [
-            ButtonSegment(value: SortMode.bySum, label: Text('Wg sumy'),
-                icon: Icon(Icons.functions)),
-            ButtonSegment(value: SortMode.bySize, label: Text('Wg wielkości'),
-                icon: Icon(Icons.straighten)),
-            ButtonSegment(value: SortMode.byLocation, label: Text('Wg lokacji'),
-                icon: Icon(Icons.place_outlined)),
-          ],
-          selected: {store.sort},
-          showSelectedIcon: false,
-          onSelectionChanged: (s) => store.setSort(s.first),
+        // Krótkie nazwy bez ikon, żeby cztery zakładki zmieściły się na telefonie.
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: SegmentedButton<SortMode>(
+            segments: const [
+              ButtonSegment(value: SortMode.bySum, label: Text('Suma')),
+              ButtonSegment(value: SortMode.bySize, label: Text('Wielkość')),
+              ButtonSegment(value: SortMode.byLocation, label: Text('Lokacja')),
+              ButtonSegment(value: SortMode.custom, label: Text('Własne')),
+            ],
+            selected: {store.sort},
+            showSelectedIcon: false,
+            onSelectionChanged: (s) => store.setSort(s.first),
+          ),
         ),
+        if (!store.editing)
+          OutlinedButton.icon(
+            onPressed: () => store.setEditing(true),
+            icon: const Icon(Icons.edit_outlined, size: 18),
+            label: const Text('Edytuj'),
+          ),
         FilterChip(
           label: const Text('Ukryj zrobione'),
           selected: store.hideDone,
@@ -600,6 +637,102 @@ class _Controls extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Pasek trybu edycji – zawsze widoczny, zastępuje wybór palety.
+class _EditBar extends StatelessWidget {
+  const _EditBar({required this.store});
+  final AppStore store;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.primaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        child: Row(children: [
+          Expanded(
+            child: Text(
+              store.sort == SortMode.custom
+                  ? 'Przeciągnij uchwyt, aby zmienić kolejność'
+                  : 'Zaznacz produkty do „Własne” (${store.customOrder.length})',
+              style: TextStyle(color: scheme.onPrimaryContainer),
+            ),
+          ),
+          const SizedBox(width: 12),
+          FilledButton(
+            onPressed: () => store.setEditing(false),
+            child: const Text('Gotowe'),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Produkt w trybie edycji: wybór do „Własne”, a z [dragIndex] także uchwyt.
+class _EditTile extends StatelessWidget {
+  const _EditTile({
+    super.key,
+    required this.store,
+    required this.group,
+    this.dragIndex,
+  });
+  final AppStore store;
+  final MaterialGroup group;
+  final int? dragIndex;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final p = group.product;
+    final drag = dragIndex;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      clipBehavior: Clip.antiAlias,
+      color: groupColor(context, group.colorIndex),
+      child: InkWell(
+        onTap: () => store.toggleCustom(group.materialId),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(4, 8, 8, 8),
+          child: Row(children: [
+            Checkbox(
+              value: store.customOrder.contains(group.materialId),
+              onChanged: (_) => store.toggleCustom(group.materialId),
+            ),
+            ClassBadge(p?.klasa ?? ''),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(group.materialId,
+                      style: t.titleSmall?.copyWith(
+                          fontFamily: 'monospace', fontWeight: FontWeight.w700)),
+                  if (p != null && p.nazwa.isNotEmpty)
+                    Text(p.nazwa, style: t.bodySmall),
+                  if (group.allDone) Text('zrobione', style: t.labelSmall),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text('${group.total}',
+                style: t.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+            if (drag != null)
+              ReorderableDragStartListener(
+                index: drag,
+                child: const SizedBox(
+                  width: 48,
+                  height: 48,
+                  child: Icon(Icons.drag_handle),
+                ),
+              ),
+          ]),
+        ),
+      ),
     );
   }
 }
