@@ -39,6 +39,10 @@ String _locations(int n) {
   return '$n ${few ? 'lokacje' : 'lokacji'}';
 }
 
+/// Suma sztuk z podanych wpisów.
+int _pieces(List<HistoryEntry> entries) =>
+    entries.fold(0, (s, e) => s + e.quantity);
+
 /// Grupuje wpisy wg pick slipu, z zachowaniem kolejności.
 Map<String, List<HistoryEntry>> _bySlip(List<HistoryEntry> entries) {
   final m = <String, List<HistoryEntry>>{};
@@ -173,7 +177,7 @@ class _SummaryCard extends StatelessWidget {
     final avgText = avg == avg.roundToDouble()
         ? '${avg.round()}'
         : avg.toStringAsFixed(1).replaceAll('.', ',');
-    final pieces = entries.fold(0, (s, e) => s + e.quantity);
+    final pieces = _pieces(entries);
 
     Widget stat(String value, String label) => Expanded(
           child: Column(children: [
@@ -218,7 +222,7 @@ class _HoursCard extends StatelessWidget {
     final hours = byHour.keys.toList()..sort();
     final max = byHour.values.fold(1, (m, l) => l.length > m ? l.length : m);
 
-    Widget header(int h, int count) => Row(children: [
+    Widget header(int h, int count, int pieces) => Row(children: [
           SizedBox(
             width: 100,
             child: Text('${_two(h)}:00–${_two((h + 1) % 24)}:00',
@@ -231,10 +235,15 @@ class _HoursCard extends StatelessWidget {
             ),
           ),
           SizedBox(
-            width: 44,
-            child: Text('$count',
-                textAlign: TextAlign.right,
-                style: t.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+            width: 76,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text('$count lok.',
+                    style: t.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+                Text('$pieces szt.', style: t.bodyMedium),
+              ],
+            ),
           ),
         ]);
 
@@ -246,20 +255,20 @@ class _HoursCard extends StatelessWidget {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
-            child: Text('Lokacje w poszczególnych godzinach', style: t.titleMedium),
+            child: Text('Lokacje i sztuki w godzinach', style: t.titleMedium),
           ),
           // Także puste godziny w środku dnia, żeby było widać przerwy.
           for (var h = hours.first; h <= hours.last; h++)
             if (byHour[h] == null)
               ListTile(
-                title: header(h, 0),
+                title: header(h, 0, 0),
                 trailing: const SizedBox(width: 24),
               )
             else
               ExpansionTile(
                 key: ValueKey(h),
                 shape: const Border(),
-                title: header(h, byHour[h]!.length),
+                title: header(h, byHour[h]!.length, _pieces(byHour[h]!)),
                 subtitle: Text(
                   'Pick slip: ${_bySlip(byHour[h]!).entries.map((s) => '${store.slipTitle(s.key)} (${s.value.length})').join(', ')}',
                   style: t.bodySmall?.copyWith(color: muted),
@@ -305,7 +314,7 @@ class _SlipsCard extends StatelessWidget {
           for (final s in _bySlip(entries).entries)
             ListTile(
               title: Text(store.slipTitle(s.key), style: t.titleMedium),
-              subtitle: Text('${_locations(s.value.length)} · '
+              subtitle: Text('${_locations(s.value.length)} · ${_pieces(s.value)} szt. · '
                   '${_hm(s.value.first.time)}–${_hm(s.value.last.time)}'),
               trailing: IconButton(
                 tooltip: 'Zmień numer pick slipu',
