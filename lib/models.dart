@@ -135,6 +135,52 @@ class MaterialGroup {
   SizeClass get sizeClass => product?.sizeClass ?? SizeClass.unknown;
 }
 
+/// Wpis historii: jedna lokacja oznaczona jako zrobiona.
+class HistoryEntry {
+  const HistoryEntry({
+    required this.time,
+    required this.slipId,
+    required this.lineId,
+    required this.location,
+    required this.materialId,
+    required this.quantity,
+    required this.uom,
+  });
+
+  final DateTime time;
+
+  /// Wewnętrzny identyfikator pick slipu – nie zmienia się przy edycji numeru.
+  final String slipId;
+  final String lineId;
+  final String location;
+  final String materialId;
+  final int quantity;
+  final String uom;
+
+  /// Zwarty zapis (jedna linia, pola rozdzielone tabulatorem).
+  String encode() => [
+        '${time.millisecondsSinceEpoch}', slipId, lineId, '$quantity',
+        uom, materialId, location,
+      ].map((v) => v.replaceAll(RegExp(r'[\t\r\n]'), ' ')).join('\t');
+
+  /// Zwraca null dla uszkodzonego wpisu.
+  static HistoryEntry? decode(String s) {
+    final f = s.split('\t');
+    if (f.length < 7) return null;
+    final ms = int.tryParse(f[0]);
+    if (ms == null) return null;
+    return HistoryEntry(
+      time: DateTime.fromMillisecondsSinceEpoch(ms),
+      slipId: f[1],
+      lineId: f[2],
+      quantity: int.tryParse(f[3]) ?? 0,
+      uom: f[4],
+      materialId: f[5],
+      location: f[6],
+    );
+  }
+}
+
 enum SortMode { bySum, bySize, byLocation }
 
 class ImportResult {

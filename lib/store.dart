@@ -20,10 +20,24 @@ class Progress {
 class AppStore extends ChangeNotifier {
   static const _kState = 'pick_slip_state_v1';
   static const _kProducts = 'products_db_v1';
+  static const _kHistoryDay = 'history_day_v1_'; // + RRRR-MM-DD
+  static const _kHistorySlips = 'history_slips_v1';
+
+  /// Tyle ostatnich dni z wpisami trzymamy (limit pamięci przeglądarki).
+  static const _maxHistoryDays = 200;
 
   String title = '';
+
+  /// Wewnętrzny identyfikator bieżącego pick slipu (łączy go z historią).
+  String slipId = '';
   List<PickLine> lines = [];
   final Map<String, Product> products = {};
+
+  /// Historia zrobionych lokacji: dzień (RRRR-MM-DD) → wpisy.
+  final Map<String, List<HistoryEntry>> _history = {};
+
+  /// Numery pick slipów z historii: slipId → numer.
+  final Map<String, String> _slipTitles = {};
   SortMode sort = SortMode.bySum;
   bool hideDone = false;
   String query = '';
@@ -39,6 +53,7 @@ class AppStore extends ChangeNotifier {
       try {
         final j = jsonDecode(s) as Map<String, dynamic>;
         title = j['title'] as String? ?? '';
+        slipId = j['slipId'] as String? ?? '';
         sort = SortMode.values[(j['sort'] as int?) ?? 0];
         hideDone = j['hideDone'] as bool? ?? false;
         lines = [
@@ -56,13 +71,57 @@ class AppStore extends ChangeNotifier {
         }
       } catch (_) {}
     }
+    if (lines.isNotEmpty && slipId.isEmpty) slipId = _newSlipId();
+    _loadHistory();
   }
+
+  void _loadHistory() {
+    final prefs = _prefs!;
+    final titles = prefs.getString(_kHistorySlips);
+    if (titles != null) {
+      try {
+        (jsonDecode(titles) as Map<String, dynamic>)
+            .forEach((id, t) => _slipTitles[id] = '$t');
+      } catch (_) {}
+    }
+    final keys = prefs.getKeys().where((k) => k.startsWith(_kHistoryDay)).toList()
+      ..sort((a, b) => b.compareTo(a));
+    for (final k in keys.skip(_maxHistoryDays)) {
+      prefs.remove(k);
+    }
+    for (final k in keys.take(_maxHistoryDays)) {
+      final entries = <HistoryEntry>[];
+      for (final row in (prefs.getString(k) ?? '').split('\n')) {
+        final e = HistoryEntry.decode(row);
+        if (e != null) entries.add(e);
+      }
+      if (entries.isNotEmpty) _history[k.substring(_kHistoryDay.length)] = entries;
+    }
+  }
+
+  void _saveHistoryDay(String day) {
+    final entries = _history[day];
+    if (entries == null || entries.isEmpty) {
+      _history.remove(day);
+      _prefs?.remove('$_kHistoryDay$day');
+    } else {
+      _prefs?.setString(
+          '$_kHistoryDay$day', entries.map((e) => e.encode()).join('\n'));
+    }
+  }
+
+  void _saveSlipTitles() =>
+      _prefs?.setString(_kHistorySlips, jsonEncode(_slipTitles));
+
+  static String _newSlipId() =>
+      'S${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
 
   void _save() {
     _prefs?.setString(
       _kState,
       jsonEncode({
         'title': title,
+        'slipId': slipId,
         'sort': sort.index,
         'hideDone': hideDone,
         'lines': [for (final l in lines) l.toJson()],
@@ -89,6 +148,7 @@ class AppStore extends ChangeNotifier {
     }
     if (r.lines.isNotEmpty) {
       lines = r.lines;
+      slipId = _newSlipId();
       final m = RegExp(r'(\d{5,})').firstMatch(fileName);
       title = m?.group(1) ?? fileName.replaceAll(RegExp(r'\.[^.]+$'), '');
     }
@@ -99,26 +159,69 @@ class AppStore extends ChangeNotifier {
   void clearPickSlip() {
     lines = [];
     title = '';
+    slipId = '';
     _changed();
   }
 
   // ------------------------------------------------------------ edycja
 
   void toggleLine(PickLine l, bool value) {
-    l.done = value;
-    _changed();
+    setLinesDone([l], value);
   }
 
-  void setGroupDone(MaterialGroup g, bool value) {
-    for (final l in g.lines) {
+  void setGroupDone(MaterialGroup g, bool value) =>
+      setLinesDone(g.lines, value);
+
+  void resetDone() => setLinesDone(lines, false);
+
+  /// Ustawia „Zrobione” i aktualizuje historię: zaznaczenie dopisuje lokację
+  /// z bieżącą godziną, odznaczenie usuwa jej wpis.
+  void setLinesDone(Iterable<PickLine> target, bool value) {
+    final changed = target.where((l) => l.done != value).toList();
+    if (changed.isEmpty) return;
+    for (final l in changed) {
       l.done = value;
+    }
+    if (value) {
+      final now = DateTime.now();
+      final day = dayKey(now);
+      _history.putIfAbsent(day, () => []).addAll([
+        for (final l in changed)
+          HistoryEntry(
+            time: now,
+            slipId: slipId,
+            lineId: l.id,
+            location: l.location,
+            materialId: l.materialId,
+            quantity: l.quantity,
+            uom: l.uom,
+          ),
+      ]);
+      _saveHistoryDay(day);
+      if (_slipTitles[slipId] != title) {
+        _slipTitles[slipId] = title;
+        _saveSlipTitles();
+      }
+    } else {
+      final ids = {for (final l in changed) l.id};
+      for (final day in _history.keys.toList()) {
+        final entries = _history[day]!;
+        final before = entries.length;
+        entries.removeWhere((e) => e.slipId == slipId && ids.contains(e.lineId));
+        if (entries.length != before) _saveHistoryDay(day);
+      }
     }
     _changed();
   }
 
-  void resetDone() {
-    for (final l in lines) {
-      l.done = false;
+  /// Zmienia numer pick slipu – bieżącego i/lub zapisanego w historii.
+  void renameSlip(String id, String newTitle) {
+    final t = newTitle.trim();
+    if (t.isEmpty) return;
+    if (id == slipId) title = t;
+    if (_slipTitles.containsKey(id)) {
+      _slipTitles[id] = t;
+      _saveSlipTitles();
     }
     _changed();
   }
@@ -146,6 +249,27 @@ class AppStore extends ChangeNotifier {
   void setQuery(String q) {
     query = q;
     notifyListeners();
+  }
+
+  // ------------------------------------------------------------ historia
+
+  static String dayKey(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-'
+      '${d.month.toString().padLeft(2, '0')}-'
+      '${d.day.toString().padLeft(2, '0')}';
+
+  /// Dni z wpisami, od najnowszego.
+  List<String> get historyDays =>
+      _history.keys.toList()..sort((a, b) => b.compareTo(a));
+
+  /// Wpisy z danego dnia w kolejności wykonania.
+  List<HistoryEntry> historyOf(String day) => _history[day] ?? const [];
+
+  String slipTitleOrEmpty(String id) => _slipTitles[id] ?? '';
+
+  String slipTitle(String id) {
+    final t = slipTitleOrEmpty(id);
+    return t.isEmpty ? 'bez numeru' : t;
   }
 
   // ------------------------------------------------------------ widoki

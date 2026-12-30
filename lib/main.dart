@@ -1,11 +1,15 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'download.dart';
+import 'history_page.dart';
 import 'importer.dart';
 import 'models.dart';
+import 'slip_number.dart';
 import 'store.dart';
 import 'wake_lock.dart';
 
@@ -133,9 +137,13 @@ class _HomeShellState extends State<HomeShell> {
       listenable: store,
       builder: (context, _) => Scaffold(
         appBar: AppBar(
-          title: Text(_tab == 0
-              ? (store.title.isEmpty ? 'Pick slip' : 'Pick slip ${store.title}')
-              : 'Baza produktów'),
+          title: switch (_tab) {
+            0 => store.lines.isEmpty
+                ? const Text('Pick slip')
+                : _SlipTitle(store: store),
+            1 => const Text('Historia'),
+            _ => const Text('Baza produktów'),
+          },
           actions: [
             IconButton(
               tooltip: _keepAwake
@@ -159,13 +167,14 @@ class _HomeShellState extends State<HomeShell> {
               icon: const Icon(Icons.upload_file),
               onPressed: () => importFile(context, store),
             ),
-            _MoreMenu(store: store, tab: _tab),
+            _MoreMenu(store: store),
           ],
         ),
         body: IndexedStack(
           index: _tab,
           children: [
             PickSlipPage(store: store),
+            HistoryPage(store: store),
             ProductsPage(store: store),
           ],
         ),
@@ -177,6 +186,10 @@ class _HomeShellState extends State<HomeShell> {
               icon: Icon(Icons.checklist_outlined),
               selectedIcon: Icon(Icons.checklist),
               label: 'Kompletacja',
+            ),
+            const NavigationDestination(
+              icon: Icon(Icons.history),
+              label: 'Historia',
             ),
             NavigationDestination(
               icon: Badge(
@@ -194,10 +207,48 @@ class _HomeShellState extends State<HomeShell> {
   }
 }
 
-class _MoreMenu extends StatelessWidget {
-  const _MoreMenu({required this.store, required this.tab});
+/// Numer pick slipu w pasku – dotknięcie otwiera edycję.
+class _SlipTitle extends StatelessWidget {
+  const _SlipTitle({required this.store});
   final AppStore store;
-  final int tab;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: 'Zmień numer pick slipu',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: () => editSlipNumber(context, store,
+            slipId: store.slipId, current: store.title),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          // Na wąskim ekranie zmniejszamy napis, żeby numer był cały widoczny.
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 320),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Flexible(
+                  child: Text(
+                    store.title.isEmpty ? 'Pick slip' : 'Pick slip ${store.title}',
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                const Icon(Icons.edit_outlined, size: 20),
+              ]),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MoreMenu extends StatelessWidget {
+  const _MoreMenu({required this.store});
+  final AppStore store;
 
   @override
   Widget build(BuildContext context) {
@@ -205,6 +256,9 @@ class _MoreMenu extends StatelessWidget {
       tooltip: 'Więcej',
       onSelected: (v) async {
         switch (v) {
+          case 'rename':
+            await editSlipNumber(context, store,
+                slipId: store.slipId, current: store.title);
           case 'sample':
             await loadSample(context, store);
           case 'export_slip':
@@ -216,17 +270,22 @@ class _MoreMenu extends StatelessWidget {
           case 'export_products':
             await exportText(context, 'baza_produktow.csv', store.exportProductsCsv());
           case 'reset':
-            if (await confirm(context, 'Wyczyścić wszystkie zaznaczenia „Zrobione”?')) {
+            if (await confirm(context,
+                'Wyczyścić wszystkie zaznaczenia „Zrobione”? '
+                'Te lokacje znikną też z historii.')) {
               store.resetDone();
             }
           case 'clear':
             if (await confirm(context,
-                'Usunąć bieżący pick slip? Baza produktów zostanie zachowana.')) {
+                'Usunąć bieżący pick slip? Baza produktów i historia zostaną zachowane.')) {
               store.clearPickSlip();
             }
         }
       },
       itemBuilder: (_) => [
+        PopupMenuItem(value: 'rename', enabled: store.lines.isNotEmpty,
+            child: const ListTile(leading: Icon(Icons.edit_outlined),
+                title: Text('Zmień numer pick slipu'))),
         const PopupMenuItem(value: 'sample', child: ListTile(
             leading: Icon(Icons.science_outlined), title: Text('Załaduj przykład'))),
         const PopupMenuDivider(),
@@ -269,7 +328,8 @@ Future<void> importFile(BuildContext context, AppStore store) async {
     if (r.lines.isNotEmpty && store.lines.isNotEmpty) {
       final ok = await confirm(context,
           'Plik zawiera nowy pick slip (${r.lines.length} lokacji). '
-          'Zastąpić bieżący? Postęp obecnego zostanie utracony.');
+          'Zastąpić bieżący? Zaznaczenia obecnego zostaną utracone, '
+          'historia zrobionych lokacji pozostanie.');
       if (!ok) return;
     }
     final (nLines, nProducts) = store.applyImport(r, fileName: f.name);
@@ -871,13 +931,7 @@ class _ProductDialog extends StatelessWidget {
                   Align(
                     alignment: Alignment.centerLeft,
                     child: TextButton.icon(
-                      onPressed: () {
-                        for (final l in lines) {
-                          l.done = !allDone;
-                        }
-                        // jedno zapisanie i odświeżenie
-                        store.toggleLine(lines.first, !allDone);
-                      },
+                      onPressed: () => store.setLinesDone(lines, !allDone),
                       icon: Icon(allDone ? Icons.remove_done : Icons.done_all),
                       label: Text(allDone ? 'Odznacz wszystkie' : 'Zaznacz wszystkie'),
                     ),
@@ -888,15 +942,48 @@ class _ProductDialog extends StatelessWidget {
         ),
       ),
       actions: [
-        FilledButton(
-          onPressed: () {
-            Navigator.pop(context);
-            copyText(context, materialId);
-          },
-          child: const Text('Kopiuj i zamknij'),
-        ),
+        _CopyButton(text: materialId),
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Zamknij')),
       ],
+    );
+  }
+}
+
+/// Kopiuje tekst bez zamykania okna; potwierdzenie widać na samym przycisku.
+class _CopyButton extends StatefulWidget {
+  const _CopyButton({required this.text});
+  final String text;
+
+  @override
+  State<_CopyButton> createState() => _CopyButtonState();
+}
+
+class _CopyButtonState extends State<_CopyButton> {
+  bool _copied = false;
+  Timer? _timer;
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: widget.text));
+    if (!mounted) return;
+    setState(() => _copied = true);
+    _timer?.cancel();
+    _timer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FilledButton.icon(
+      onPressed: _copy,
+      icon: Icon(_copied ? Icons.check : Icons.copy, size: 18),
+      label: Text(_copied ? 'Skopiowano' : 'Kopiuj'),
     );
   }
 }
