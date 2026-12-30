@@ -1,8 +1,9 @@
-/// Okno zmiany numeru pick slipu (bieżącego lub z historii).
+/// Okna zmiany numeru pick slipu i nazwy palety.
 library;
 
 import 'package:flutter/material.dart';
 
+import 'models.dart';
 import 'store.dart';
 
 Future<void> editSlipNumber(
@@ -13,20 +14,34 @@ Future<void> editSlipNumber(
 }) async {
   final value = await showDialog<String>(
     context: context,
-    builder: (_) => _SlipNumberDialog(initial: current),
+    builder: (_) => _TextDialog(
+        title: 'Numer pick slipu', label: 'Numer', initial: current),
   );
   if (value != null) store.renameSlip(slipId, value);
 }
 
-class _SlipNumberDialog extends StatefulWidget {
-  const _SlipNumberDialog({required this.initial});
+Future<void> editPalletName(
+    BuildContext context, AppStore store, Pallet pallet) async {
+  final value = await showDialog<String>(
+    context: context,
+    builder: (_) => _TextDialog(
+        title: 'Nazwa palety', label: 'Nazwa', initial: pallet.name),
+  );
+  if (value != null) store.renamePallet(pallet, value);
+}
+
+class _TextDialog extends StatefulWidget {
+  const _TextDialog(
+      {required this.title, required this.label, required this.initial});
+  final String title;
+  final String label;
   final String initial;
 
   @override
-  State<_SlipNumberDialog> createState() => _SlipNumberDialogState();
+  State<_TextDialog> createState() => _TextDialogState();
 }
 
-class _SlipNumberDialogState extends State<_SlipNumberDialog> {
+class _TextDialogState extends State<_TextDialog> {
   late final _ctrl = TextEditingController(text: widget.initial);
   String? _error;
 
@@ -39,7 +54,7 @@ class _SlipNumberDialogState extends State<_SlipNumberDialog> {
   void _submit() {
     final v = _ctrl.text.trim();
     if (v.isEmpty) {
-      setState(() => _error = 'Wpisz numer');
+      setState(() => _error = 'To pole nie może być puste');
       return;
     }
     Navigator.pop(context, v);
@@ -48,13 +63,13 @@ class _SlipNumberDialogState extends State<_SlipNumberDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Numer pick slipu'),
+      title: Text(widget.title),
       content: TextField(
         controller: _ctrl,
         autofocus: true,
         textInputAction: TextInputAction.done,
         decoration: InputDecoration(
-          labelText: 'Numer',
+          labelText: widget.label,
           errorText: _error,
           border: const OutlineInputBorder(),
         ),

@@ -78,6 +78,9 @@ class Product {
 
   SizeClass get sizeClass => sizeClassOf(klasa);
 
+  /// Waga jednego kartonu w kg; null, gdy nieznana.
+  double? get wagaKg => parseWeightKg(waga);
+
   bool get isEmpty =>
       klasa.isEmpty && wymiary.isEmpty && waga.isEmpty && nazwa.isEmpty;
 
@@ -178,6 +181,122 @@ class HistoryEntry {
       materialId: f[5],
       location: f[6],
     );
+  }
+}
+
+/// „7,82 kg”, „380 g”, „2.15 lbs” → kilogramy (bez jednostki = kg).
+double? parseWeightKg(String raw) {
+  final m = RegExp(r'(\d+(?:[.,]\d+)?)\s*([a-z]*)').firstMatch(raw.toLowerCase());
+  if (m == null) return null;
+  final v = double.tryParse(m.group(1)!.replaceAll(',', '.'));
+  if (v == null || v <= 0) return null;
+  return switch (m.group(2)) {
+    '' || 'kg' => v,
+    'g' => v / 1000,
+    'lb' || 'lbs' => v * 0.45359237,
+    _ => null,
+  };
+}
+
+/// Liczba kartonów w pozycji: CS = ilość, PLT-16CS = ilość × 16.
+/// Null dla innych jednostek – wtedy wagi nie da się policzyć.
+int? cartonsOf(int quantity, String uom) {
+  final u = uom.trim().toUpperCase();
+  if (u.isEmpty || u == 'CS') return quantity;
+  final m = RegExp(r'^PLT-(\d+)CS').firstMatch(u);
+  return m == null ? null : quantity * int.parse(m.group(1)!);
+}
+
+/// Spikowana lokacja odłożona na paletę.
+class PalletItem {
+  const PalletItem({
+    required this.lineId,
+    required this.location,
+    required this.materialId,
+    required this.quantity,
+    required this.uom,
+  });
+
+  PalletItem.fromLine(PickLine l)
+      : this(
+          lineId: l.id,
+          location: l.location,
+          materialId: l.materialId,
+          quantity: l.quantity,
+          uom: l.uom,
+        );
+
+  final String lineId;
+  final String location;
+  final String materialId;
+  final int quantity;
+  final String uom;
+
+  Map<String, dynamic> toJson() =>
+      {'l': lineId, 'loc': location, 'm': materialId, 'q': quantity, 'u': uom};
+
+  factory PalletItem.fromJson(Map<String, dynamic> j) => PalletItem(
+        lineId: j['l'] as String,
+        location: j['loc'] as String? ?? '',
+        materialId: j['m'] as String? ?? '',
+        quantity: (j['q'] as num?)?.toInt() ?? 0,
+        uom: j['u'] as String? ?? '',
+      );
+}
+
+class Pallet {
+  Pallet({
+    required this.id,
+    required this.slipId,
+    required this.name,
+    List<PalletItem>? items,
+  }) : items = items ?? [];
+
+  final String id;
+
+  /// Pick slip, do którego należy paleta.
+  final String slipId;
+  String name;
+  final List<PalletItem> items;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'slip': slipId,
+        'name': name,
+        'items': [for (final i in items) i.toJson()],
+      };
+
+  factory Pallet.fromJson(Map<String, dynamic> j) => Pallet(
+        id: j['id'] as String,
+        slipId: j['slip'] as String? ?? '',
+        name: j['name'] as String? ?? 'Paleta',
+        items: [
+          for (final i in (j['items'] as List? ?? []))
+            PalletItem.fromJson(i as Map<String, dynamic>),
+        ],
+      );
+}
+
+/// Suma jednego produktu na palecie.
+class PalletProduct {
+  PalletProduct(this.materialId, this.product, this.items);
+  final String materialId;
+  final Product? product;
+  final List<PalletItem> items;
+
+  int get quantity => items.fold(0, (s, i) => s + i.quantity);
+
+  /// Łączna waga w kg; null, gdy nie da się jej policzyć.
+  double? get weight {
+    final unit = product?.wagaKg;
+    if (unit == null) return null;
+    var cartons = 0;
+    for (final i in items) {
+      final c = cartonsOf(i.quantity, i.uom);
+      if (c == null) return null;
+      cartons += c;
+    }
+    return cartons * unit;
   }
 }
 

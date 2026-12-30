@@ -9,6 +9,7 @@ import 'download.dart';
 import 'history_page.dart';
 import 'importer.dart';
 import 'models.dart';
+import 'pallets_page.dart';
 import 'slip_number.dart';
 import 'store.dart';
 import 'wake_lock.dart';
@@ -141,7 +142,8 @@ class _HomeShellState extends State<HomeShell> {
             0 => store.lines.isEmpty
                 ? const Text('Pick slip')
                 : _SlipTitle(store: store),
-            1 => const Text('Historia'),
+            1 => const Text('Palety'),
+            2 => const Text('Historia'),
             _ => const Text('Baza produktów'),
           },
           actions: [
@@ -174,6 +176,7 @@ class _HomeShellState extends State<HomeShell> {
           index: _tab,
           children: [
             PickSlipPage(store: store),
+            PalletsPage(store: store),
             HistoryPage(store: store),
             ProductsPage(store: store),
           ],
@@ -186,6 +189,10 @@ class _HomeShellState extends State<HomeShell> {
               icon: Icon(Icons.checklist_outlined),
               selectedIcon: Icon(Icons.checklist),
               label: 'Kompletacja',
+            ),
+            const NavigationDestination(
+              icon: Icon(Icons.pallet),
+              label: 'Palety',
             ),
             const NavigationDestination(
               icon: Icon(Icons.history),
@@ -272,12 +279,13 @@ class _MoreMenu extends StatelessWidget {
           case 'reset':
             if (await confirm(context,
                 'Wyczyścić wszystkie zaznaczenia „Zrobione”? '
-                'Te lokacje znikną też z historii.')) {
+                'Te lokacje znikną też z historii i z palet.')) {
               store.resetDone();
             }
           case 'clear':
             if (await confirm(context,
-                'Usunąć bieżący pick slip? Baza produktów i historia zostaną zachowane.')) {
+                'Usunąć bieżący pick slip? Baza produktów, historia i palety '
+                'zostaną zachowane.')) {
               store.clearPickSlip();
             }
         }
@@ -329,7 +337,7 @@ Future<void> importFile(BuildContext context, AppStore store) async {
       final ok = await confirm(context,
           'Plik zawiera nowy pick slip (${r.lines.length} lokacji). '
           'Zastąpić bieżący? Zaznaczenia obecnego zostaną utracone, '
-          'historia zrobionych lokacji pozostanie.');
+          'historia zrobionych lokacji i palety pozostaną.');
       if (!ok) return;
     }
     final (nLines, nProducts) = store.applyImport(r, fileName: f.name);
@@ -396,7 +404,10 @@ class PickSlipPage extends StatelessWidget {
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 820),
-        child: CustomScrollView(
+        child: Column(children: [
+          // Poza listą, żeby wybrana paleta była widoczna przy przewijaniu.
+          PalletPicker(store: store),
+          Expanded(child: CustomScrollView(
           slivers: [
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
@@ -433,7 +444,8 @@ class PickSlipPage extends StatelessWidget {
               ),
             ),
           ],
-        ),
+          )),
+        ]),
       ),
     );
   }
@@ -700,6 +712,7 @@ class _LineTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final deco = line.done ? TextDecoration.lineThrough : null;
+    final pallet = line.done ? store.palletOfLine(line.id) : null;
     return InkWell(
       onTap: () => store.toggleLine(line, !line.done),
       child: Container(
@@ -714,11 +727,17 @@ class _LineTile extends StatelessWidget {
             onChanged: (v) => store.toggleLine(line, v ?? false),
           ),
           Expanded(
-            child: Text(line.location,
-                style: t.titleMedium?.copyWith(
-                    fontFamily: 'monospace',
-                    fontWeight: FontWeight.w600,
-                    decoration: deco)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(line.location,
+                    style: t.titleMedium?.copyWith(
+                        fontFamily: 'monospace',
+                        fontWeight: FontWeight.w600,
+                        decoration: deco)),
+                if (pallet != null) Text(pallet.name, style: t.bodySmall),
+              ],
+            ),
           ),
           Text('${line.quantity} ${line.uom}',
               style: t.titleMedium?.copyWith(decoration: deco)),

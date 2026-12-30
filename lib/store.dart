@@ -20,11 +20,15 @@ class Progress {
 class AppStore extends ChangeNotifier {
   static const _kState = 'pick_slip_state_v1';
   static const _kProducts = 'products_db_v1';
+  static const _kPallets = 'pallets_v1';
   static const _kHistoryDay = 'history_day_v1_'; // + RRRR-MM-DD
   static const _kHistorySlips = 'history_slips_v1';
 
   /// Tyle ostatnich dni z wpisami trzymamy (limit pamięci przeglądarki).
   static const _maxHistoryDays = 200;
+
+  /// Tyle najnowszych palet pamiętamy (razem z poprzednimi pick slipami).
+  static const _maxPallets = 150;
 
   String title = '';
 
@@ -35,6 +39,12 @@ class AppStore extends ChangeNotifier {
 
   /// Historia zrobionych lokacji: dzień (RRRR-MM-DD) → wpisy.
   final Map<String, List<HistoryEntry>> _history = {};
+
+  /// Wszystkie palety, w kolejności utworzenia.
+  final List<Pallet> _pallets = [];
+
+  /// Paleta, na którą trafiają zaznaczane lokacje ('' = bez palety).
+  String activePalletId = '';
 
   /// Numery pick slipów z historii: slipId → numer.
   final Map<String, String> _slipTitles = {};
@@ -54,6 +64,7 @@ class AppStore extends ChangeNotifier {
         final j = jsonDecode(s) as Map<String, dynamic>;
         title = j['title'] as String? ?? '';
         slipId = j['slipId'] as String? ?? '';
+        activePalletId = j['activePallet'] as String? ?? '';
         sort = SortMode.values[(j['sort'] as int?) ?? 0];
         hideDone = j['hideDone'] as bool? ?? false;
         lines = [
@@ -73,6 +84,38 @@ class AppStore extends ChangeNotifier {
     }
     if (lines.isNotEmpty && slipId.isEmpty) slipId = _newSlipId();
     _loadHistory();
+    _loadPallets();
+  }
+
+  void _loadPallets() {
+    final s = _prefs!.getString(_kPallets);
+    if (s != null) {
+      try {
+        _pallets.addAll([
+          for (final p in (jsonDecode(s) as List))
+            Pallet.fromJson(p as Map<String, dynamic>),
+        ]);
+      } catch (_) {}
+    }
+    if (activePallet == null) activePalletId = '';
+  }
+
+  void _savePallets() {
+    // Najstarsze palety z poprzednich pick slipów odpadają po przekroczeniu limitu.
+    while (_pallets.length > _maxPallets) {
+      final i = _pallets.indexWhere((p) => p.slipId != slipId);
+      if (i < 0) break;
+      _pallets.removeAt(i);
+    }
+    _prefs?.setString(
+        _kPallets, jsonEncode([for (final p in _pallets) p.toJson()]));
+  }
+
+  /// Zapamiętuje numer bieżącego pick slipu dla historii i palet.
+  void _rememberSlipTitle() {
+    if (_slipTitles[slipId] == title) return;
+    _slipTitles[slipId] = title;
+    _saveSlipTitles();
   }
 
   void _loadHistory() {
@@ -122,6 +165,7 @@ class AppStore extends ChangeNotifier {
       jsonEncode({
         'title': title,
         'slipId': slipId,
+        'activePallet': activePalletId,
         'sort': sort.index,
         'hideDone': hideDone,
         'lines': [for (final l in lines) l.toJson()],
@@ -149,6 +193,7 @@ class AppStore extends ChangeNotifier {
     if (r.lines.isNotEmpty) {
       lines = r.lines;
       slipId = _newSlipId();
+      activePalletId = '';
       final m = RegExp(r'(\d{5,})').firstMatch(fileName);
       title = m?.group(1) ?? fileName.replaceAll(RegExp(r'\.[^.]+$'), '');
     }
@@ -160,6 +205,7 @@ class AppStore extends ChangeNotifier {
     lines = [];
     title = '';
     slipId = '';
+    activePalletId = '';
     _changed();
   }
 
@@ -175,7 +221,7 @@ class AppStore extends ChangeNotifier {
   void resetDone() => setLinesDone(lines, false);
 
   /// Ustawia „Zrobione” i aktualizuje historię: zaznaczenie dopisuje lokację
-  /// z bieżącą godziną, odznaczenie usuwa jej wpis.
+  /// z bieżącą godziną i kładzie ją na wybraną paletę, odznaczenie to cofa.
   void setLinesDone(Iterable<PickLine> target, bool value) {
     final changed = target.where((l) => l.done != value).toList();
     if (changed.isEmpty) return;
@@ -198,9 +244,11 @@ class AppStore extends ChangeNotifier {
           ),
       ]);
       _saveHistoryDay(day);
-      if (_slipTitles[slipId] != title) {
-        _slipTitles[slipId] = title;
-        _saveSlipTitles();
+      _rememberSlipTitle();
+      final pallet = activePallet;
+      if (pallet != null) {
+        pallet.items.addAll(changed.map(PalletItem.fromLine));
+        _savePallets();
       }
     } else {
       final ids = {for (final l in changed) l.id};
@@ -210,6 +258,8 @@ class AppStore extends ChangeNotifier {
         entries.removeWhere((e) => e.slipId == slipId && ids.contains(e.lineId));
         if (entries.length != before) _saveHistoryDay(day);
       }
+      _takeOffPallets(slipId, ids);
+      _savePallets();
     }
     _changed();
   }
@@ -270,6 +320,116 @@ class AppStore extends ChangeNotifier {
   String slipTitle(String id) {
     final t = slipTitleOrEmpty(id);
     return t.isEmpty ? 'bez numeru' : t;
+  }
+
+  // ------------------------------------------------------------ palety
+
+  /// Palety bieżącego pick slipu.
+  List<Pallet> get pallets => slipId.isEmpty
+      ? const []
+      : _pallets.where((p) => p.slipId == slipId).toList();
+
+  /// Palety z poprzednich pick slipów, od najnowszych.
+  List<Pallet> get olderPallets =>
+      _pallets.where((p) => p.slipId != slipId).toList().reversed.toList();
+
+  List<Pallet> palletsOfSlip(String id) =>
+      _pallets.where((p) => p.slipId == id).toList();
+
+  Pallet? get activePallet {
+    for (final p in pallets) {
+      if (p.id == activePalletId) return p;
+    }
+    return null;
+  }
+
+  /// Paleta, na której leży lokacja z bieżącego pick slipu.
+  Pallet? palletOfLine(String lineId) {
+    for (final p in pallets) {
+      if (p.items.any((i) => i.lineId == lineId)) return p;
+    }
+    return null;
+  }
+
+  /// Lokacje zrobione, ale nieprzypisane do żadnej palety.
+  List<PalletItem> get itemsWithoutPallet {
+    final placed = {
+      for (final p in pallets)
+        for (final i in p.items) i.lineId,
+    };
+    return [
+      for (final l in lines)
+        if (l.done && !placed.contains(l.id)) PalletItem.fromLine(l),
+    ];
+  }
+
+  /// Sumy wg produktu, od największej ilości.
+  List<PalletProduct> palletProducts(List<PalletItem> items) {
+    final byMat = <String, List<PalletItem>>{};
+    for (final i in items) {
+      byMat.putIfAbsent(i.materialId, () => []).add(i);
+    }
+    return [
+      for (final e in byMat.entries) PalletProduct(e.key, products[e.key], e.value),
+    ]..sort((a, b) => b.quantity.compareTo(a.quantity));
+  }
+
+  /// Tworzy paletę „Paleta N” i od razu ją wybiera.
+  void addPallet() {
+    if (lines.isEmpty) return;
+    var last = 0;
+    for (final p in pallets) {
+      final m = RegExp(r'^Paleta (\d{1,6})$').firstMatch(p.name);
+      final n = m == null ? 0 : int.parse(m.group(1)!);
+      if (n > last) last = n;
+    }
+    final p = Pallet(
+      id: 'P${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}',
+      slipId: slipId,
+      name: 'Paleta ${last + 1}',
+    );
+    _pallets.add(p);
+    activePalletId = p.id;
+    _rememberSlipTitle();
+    _savePallets();
+    _changed();
+  }
+
+  void setActivePallet(String id) {
+    activePalletId = id;
+    _changed();
+  }
+
+  void renamePallet(Pallet p, String name) {
+    if (name.trim().isEmpty) return;
+    p.name = name.trim();
+    _savePallets();
+    _changed();
+  }
+
+  /// Usuwa paletę; jej lokacje pozostają zrobione, ale bez palety.
+  void deletePallet(Pallet p) {
+    _pallets.remove(p);
+    if (activePalletId == p.id) activePalletId = '';
+    _savePallets();
+    _changed();
+  }
+
+  /// Przenosi lokacje na [target]; null = zdejmuje z palety.
+  void moveItems(String ofSlip, List<PalletItem> items, Pallet? target) {
+    final moved = List.of(items);
+    _takeOffPallets(ofSlip, {for (final i in moved) i.lineId});
+    target?.items.addAll(moved);
+    _savePallets();
+    _changed();
+  }
+
+  void _takeOffPallets(String ofSlip, Set<String> lineIds) {
+    for (final p in _pallets) {
+      if (p.slipId == ofSlip) {
+        p.items.removeWhere((i) => lineIds.contains(i.lineId));
+      }
+    }
   }
 
   // ------------------------------------------------------------ widoki
