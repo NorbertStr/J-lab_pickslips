@@ -184,6 +184,24 @@ class HistoryEntry {
   }
 }
 
+/// Godziny orderu dodanego ręcznie do historii.
+class ManualOrder {
+  const ManualOrder(this.from, this.to);
+  final DateTime from;
+  final DateTime to;
+
+  Map<String, dynamic> toJson() =>
+      {'f': from.millisecondsSinceEpoch, 't': to.millisecondsSinceEpoch};
+
+  factory ManualOrder.fromJson(Map<String, dynamic> j) => ManualOrder(
+        DateTime.fromMillisecondsSinceEpoch(j['f'] as int),
+        DateTime.fromMillisecondsSinceEpoch(j['t'] as int),
+      );
+}
+
+/// Lokacja orderu ręcznego; [location] puste = bez szczegółów.
+typedef ManualPick = ({String location, String materialId, int quantity});
+
 /// „7,82 kg”, „380 g”, „2.15 lbs” → kilogramy (bez jednostki = kg).
 double? parseWeightKg(String raw) {
   final m = RegExp(r'(\d+(?:[.,]\d+)?)\s*([a-z]*)').firstMatch(raw.toLowerCase());

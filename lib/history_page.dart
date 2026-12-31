@@ -3,6 +3,7 @@ library;
 
 import 'package:flutter/material.dart';
 
+import 'manual_order_page.dart';
 import 'models.dart';
 import 'slip_number.dart';
 import 'store.dart';
@@ -18,7 +19,7 @@ const _months = [
 String _two(int n) => n.toString().padLeft(2, '0');
 String _hm(DateTime t) => '${_two(t.hour)}:${_two(t.minute)}';
 
-String _dayLabel(String key) {
+String dayLabel(String key) {
   final now = DateTime.now();
   if (key == AppStore.dayKey(now)) return 'Dziś';
   if (key == AppStore.dayKey(DateTime(now.year, now.month, now.day - 1))) {
@@ -27,7 +28,7 @@ String _dayLabel(String key) {
   return _weekdays[DateTime.parse(key).weekday - 1];
 }
 
-String _dateLabel(String key) {
+String dateLabel(String key) {
   final d = DateTime.parse(key);
   return '${d.day} ${_months[d.month - 1]} ${d.year}';
 }
@@ -97,11 +98,11 @@ class _HistoryPageState extends State<HistoryPage> {
                   child: Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     child: Column(children: [
-                      Text(_dayLabel(day), style: t.titleMedium),
+                      Text(dayLabel(day), style: t.titleMedium),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Text(_dateLabel(day), style: t.bodyMedium),
+                          Text(dateLabel(day), style: t.bodyMedium),
                           const Icon(Icons.arrow_drop_down, size: 20),
                         ],
                       ),
@@ -117,6 +118,13 @@ class _HistoryPageState extends State<HistoryPage> {
               ),
             ]),
             const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () => _editManual(day),
+              icon: const Icon(Icons.add),
+              label: const Text('Dodaj ręcznie'),
+              style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
+            ),
+            const SizedBox(height: 12),
             if (entries.isEmpty)
               Padding(
                 padding: const EdgeInsets.all(24),
@@ -132,12 +140,64 @@ class _HistoryPageState extends State<HistoryPage> {
               const SizedBox(height: 12),
               _HoursCard(key: ValueKey(day), store: store, entries: entries),
               const SizedBox(height: 12),
-              _SlipsCard(store: store, entries: entries),
+              _SlipsCard(
+                store: store,
+                entries: entries,
+                onEditManual: (id) => _editManual(day, id: id),
+                onDelete: (id) => _delete(id, day),
+              ),
             ],
           ],
         ),
       ),
     );
+  }
+
+  /// Formularz orderu ręcznego: nowy albo edycja [id].
+  Future<void> _editManual(String day, {String? id}) async {
+    final result = await Navigator.of(context).push<ManualOrderResult>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => ManualOrderPage(store: widget.store, day: day, id: id),
+      ),
+    );
+    if (result == null || !mounted) return;
+    setState(() => _day = result.day);
+    _undoSnack(id == null ? 'Dodano do historii' : 'Zapisano zmiany', result.undo);
+  }
+
+  Future<void> _delete(String id, String day) async {
+    final store = widget.store;
+    final manual = store.manualOrder(id) != null;
+    final n = store.historyOf(day).where((e) => e.slipId == id).length;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('Usunąć ${store.slipTitle(id)} z historii?'),
+        content: Text('Z tego dnia zniknie: ${_locations(n)}.'
+            '${manual ? '' : ' Zaznaczenia w Kompletacji i palety zostaną.'}'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Anuluj')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, true), child: const Text('Usuń')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    _undoSnack('Usunięto z historii', store.deleteFromHistory(id, day));
+  }
+
+  void _undoSnack(String message, VoidCallback undo) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 8),
+        showCloseIcon: true,
+        action: SnackBarAction(label: 'Cofnij', onPressed: undo),
+      ));
   }
 
   Future<void> _pickDay(List<String> days, String selected) async {
@@ -150,8 +210,8 @@ class _HistoryPageState extends State<HistoryPage> {
           itemCount: days.length,
           itemBuilder: (c, i) => ListTile(
             selected: days[i] == selected,
-            title: Text(_dateLabel(days[i])),
-            subtitle: Text(_dayLabel(days[i])),
+            title: Text(dateLabel(days[i])),
+            subtitle: Text(dayLabel(days[i])),
             trailing: Text(_locations(widget.store.historyOf(days[i]).length),
                 style: Theme.of(c).textTheme.titleSmall),
             onTap: () => Navigator.pop(c, days[i]),
@@ -274,16 +334,34 @@ class _HoursCard extends StatelessWidget {
                   style: t.bodySmall?.copyWith(color: muted),
                 ),
                 children: [
-                  for (final e in byHour[h]!)
+                  for (final s in _bySlip(byHour[h]!
+                          .where((e) => e.location.isEmpty)
+                          .toList())
+                      .entries)
+                    ListTile(
+                      dense: true,
+                      title: Text('${_locations(s.value.length)} bez szczegółów',
+                          style: t.titleSmall),
+                      subtitle: Text(
+                          'Pick slip ${store.slipTitle(s.key)} · dodane ręcznie'),
+                      trailing: _pieces(s.value) == 0
+                          ? null
+                          : Text('${_pieces(s.value)} szt.', style: t.bodyMedium),
+                    ),
+                  for (final e in byHour[h]!.where((e) => e.location.isNotEmpty))
                     ListTile(
                       dense: true,
                       leading: Text(_hm(e.time), style: t.bodyMedium),
                       title: Text(e.location,
                           style: t.titleSmall?.copyWith(fontFamily: 'monospace')),
-                      subtitle: Text(
-                          '${e.materialId}\nPick slip ${store.slipTitle(e.slipId)}'),
-                      isThreeLine: true,
-                      trailing: Text('${e.quantity} ${e.uom}', style: t.bodyMedium),
+                      subtitle: Text([
+                        if (e.materialId.isNotEmpty) e.materialId,
+                        'Pick slip ${store.slipTitle(e.slipId)}',
+                      ].join('\n')),
+                      isThreeLine: e.materialId.isNotEmpty,
+                      trailing: e.quantity == 0
+                          ? null
+                          : Text('${e.quantity} ${e.uom}', style: t.bodyMedium),
                     ),
                 ],
               ),
@@ -295,9 +373,24 @@ class _HoursCard extends StatelessWidget {
 }
 
 class _SlipsCard extends StatelessWidget {
-  const _SlipsCard({required this.store, required this.entries});
+  const _SlipsCard({
+    required this.store,
+    required this.entries,
+    required this.onEditManual,
+    required this.onDelete,
+  });
   final AppStore store;
   final List<HistoryEntry> entries;
+  final ValueChanged<String> onEditManual;
+  final ValueChanged<String> onDelete;
+
+  /// Dla orderu ręcznego – godziny z formularza, inaczej z wpisów.
+  String _hours(String id, List<HistoryEntry> list) {
+    final m = store.manualOrder(id);
+    return m == null
+        ? '${_hm(list.first.time)}–${_hm(list.last.time)}'
+        : '${_hm(m.from)}–${_hm(m.to)} · dodane ręcznie';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -315,14 +408,29 @@ class _SlipsCard extends StatelessWidget {
             ListTile(
               title: Text(store.slipTitle(s.key), style: t.titleMedium),
               subtitle: Text('${_locations(s.value.length)} · ${_pieces(s.value)} szt. · '
-                  '${_hm(s.value.first.time)}–${_hm(s.value.last.time)}'),
-              trailing: IconButton(
-                tooltip: 'Zmień numer pick slipu',
-                icon: const Icon(Icons.edit_outlined),
-                onPressed: () => editSlipNumber(context, store,
-                    slipId: s.key,
-                    current: store.slipTitleOrEmpty(s.key)),
-              ),
+                  '${_hours(s.key, s.value)}'),
+              contentPadding: const EdgeInsets.only(left: 16, right: 4),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                IconButton(
+                  tooltip: store.manualOrder(s.key) == null
+                      ? 'Zmień numer pick slipu'
+                      : 'Edytuj order',
+                  icon: const Icon(Icons.edit_outlined),
+                  onPressed: () {
+                    if (store.manualOrder(s.key) == null) {
+                      editSlipNumber(context, store,
+                          slipId: s.key, current: store.slipTitleOrEmpty(s.key));
+                    } else {
+                      onEditManual(s.key);
+                    }
+                  },
+                ),
+                IconButton(
+                  tooltip: 'Usuń z historii',
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: () => onDelete(s.key),
+                ),
+              ]),
             ),
           const SizedBox(height: 8),
         ],

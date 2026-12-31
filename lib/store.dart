@@ -23,6 +23,7 @@ class AppStore extends ChangeNotifier {
   static const _kPallets = 'pallets_v1';
   static const _kHistoryDay = 'history_day_v1_'; // + RRRR-MM-DD
   static const _kHistorySlips = 'history_slips_v1';
+  static const _kManual = 'history_manual_v1';
 
   /// Tyle ostatnich dni z wpisami trzymamy (limit pamięci przeglądarki).
   static const _maxHistoryDays = 200;
@@ -39,6 +40,9 @@ class AppStore extends ChangeNotifier {
 
   /// Historia zrobionych lokacji: dzień (RRRR-MM-DD) → wpisy.
   final Map<String, List<HistoryEntry>> _history = {};
+
+  /// Ordery dodane ręcznie: slipId → godziny.
+  final Map<String, ManualOrder> _manual = {};
 
   /// Wszystkie palety, w kolejności utworzenia.
   final List<Pallet> _pallets = [];
@@ -134,6 +138,13 @@ class AppStore extends ChangeNotifier {
             .forEach((id, t) => _slipTitles[id] = '$t');
       } catch (_) {}
     }
+    final manual = prefs.getString(_kManual);
+    if (manual != null) {
+      try {
+        (jsonDecode(manual) as Map<String, dynamic>).forEach((id, m) =>
+            _manual[id] = ManualOrder.fromJson(m as Map<String, dynamic>));
+      } catch (_) {}
+    }
     final keys = prefs.getKeys().where((k) => k.startsWith(_kHistoryDay)).toList()
       ..sort((a, b) => b.compareTo(a));
     for (final k in keys.skip(_maxHistoryDays)) {
@@ -162,6 +173,10 @@ class AppStore extends ChangeNotifier {
 
   void _saveSlipTitles() =>
       _prefs?.setString(_kHistorySlips, jsonEncode(_slipTitles));
+
+  void _saveManual() => _prefs?.setString(
+      _kManual,
+      jsonEncode({for (final e in _manual.entries) e.key: e.value.toJson()}));
 
   static String _newSlipId() =>
       'S${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
@@ -348,6 +363,105 @@ class AppStore extends ChangeNotifier {
 
   /// Wpisy z danego dnia w kolejności wykonania.
   List<HistoryEntry> historyOf(String day) => _history[day] ?? const [];
+
+  /// Godziny orderu dodanego ręcznie; null dla zwykłego pick slipu.
+  ManualOrder? manualOrder(String id) => _manual[id];
+
+  /// Dodaje order ręczny do historii albo zastępuje istniejący [id].
+  /// Lokacje rozkłada równo między [from] a [to]. Zwraca funkcję cofającą.
+  VoidCallback saveManualOrder({
+    String? id,
+    required String title,
+    required DateTime from,
+    required DateTime to,
+    required List<ManualPick> picks,
+  }) {
+    final restore = id == null ? null : _removeFromHistory(id);
+    final orderId =
+        id ?? 'M${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
+    final span = to.difference(from).inMilliseconds;
+    _insertHistory([
+      for (var i = 0; i < picks.length; i++)
+        HistoryEntry(
+          time: from.add(Duration(
+              milliseconds: span * (2 * i + 1) ~/ (2 * picks.length))),
+          slipId: orderId,
+          lineId: 'M$i',
+          location: picks[i].location,
+          materialId: picks[i].materialId,
+          quantity: picks[i].quantity,
+          uom: 'CS',
+        ),
+    ]);
+    _manual[orderId] = ManualOrder(from, to);
+    _slipTitles[orderId] = title;
+    _saveManual();
+    _saveSlipTitles();
+    notifyListeners();
+    return () {
+      _removeFromHistory(orderId);
+      restore?.call();
+      notifyListeners();
+    };
+  }
+
+  /// Usuwa pick slip z historii danego dnia (order ręczny – w całości).
+  /// Zaznaczenia i palety zostają. Zwraca funkcję cofającą.
+  VoidCallback deleteFromHistory(String id, String day) {
+    final restore =
+        _removeFromHistory(id, day: _manual.containsKey(id) ? null : day);
+    notifyListeners();
+    return () {
+      restore();
+      notifyListeners();
+    };
+  }
+
+  /// Usuwa wpisy pick slipu (z [day] albo ze wszystkich dni) i zwraca
+  /// funkcję, która je przywraca.
+  VoidCallback _removeFromHistory(String id, {String? day}) {
+    final removed = <HistoryEntry>[];
+    for (final d in day == null ? _history.keys.toList() : [day]) {
+      final entries = _history[d];
+      if (entries == null) continue;
+      final mine = entries.where((e) => e.slipId == id).toList();
+      if (mine.isEmpty) continue;
+      removed.addAll(mine);
+      entries.removeWhere((e) => e.slipId == id);
+      _saveHistoryDay(d);
+    }
+    final manual = _manual.remove(id);
+    final oldTitle = _slipTitles[id];
+    if (manual != null) {
+      _slipTitles.remove(id);
+      _saveManual();
+      _saveSlipTitles();
+    }
+    return () {
+      _insertHistory(removed);
+      if (manual != null) {
+        _manual[id] = manual;
+        _slipTitles[id] = oldTitle ?? '';
+        _saveManual();
+        _saveSlipTitles();
+      }
+    };
+  }
+
+  /// Wstawia wpisy do właściwych dni, zachowując kolejność czasową.
+  void _insertHistory(List<HistoryEntry> entries) {
+    final days = <String>{};
+    for (final e in entries) {
+      final day = dayKey(e.time);
+      _history.putIfAbsent(day, () => []).add(e);
+      days.add(day);
+    }
+    for (final day in days) {
+      mergeSort<HistoryEntry>(_history[day]!,
+          compare: (a, b) => a.time.compareTo(b.time));
+      _saveHistoryDay(day);
+    }
+  }
 
   String slipTitleOrEmpty(String id) => _slipTitles[id] ?? '';
 
