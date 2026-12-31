@@ -24,6 +24,7 @@ class AppStore extends ChangeNotifier {
   static const _kHistoryDay = 'history_day_v1_'; // + RRRR-MM-DD
   static const _kHistorySlips = 'history_slips_v1';
   static const _kManual = 'history_manual_v1';
+  static const _kTapOrder = 'tap_order_v1'; // „dzień|id”
 
   /// Tyle ostatnich dni z wpisami trzymamy (limit pamięci przeglądarki).
   static const _maxHistoryDays = 200;
@@ -43,6 +44,10 @@ class AppStore extends ChangeNotifier {
 
   /// Ordery dodane ręcznie: slipId → godziny.
   final Map<String, ManualOrder> _manual = {};
+
+  /// Order liczony przyciskiem „+1 pick” i dzień, w którym powstał.
+  String _tapOrderId = '';
+  String _tapOrderDay = '';
 
   /// Wszystkie palety, w kolejności utworzenia.
   final List<Pallet> _pallets = [];
@@ -137,6 +142,11 @@ class AppStore extends ChangeNotifier {
         (jsonDecode(titles) as Map<String, dynamic>)
             .forEach((id, t) => _slipTitles[id] = '$t');
       } catch (_) {}
+    }
+    final tap = (prefs.getString(_kTapOrder) ?? '').split('|');
+    if (tap.length == 2) {
+      _tapOrderDay = tap[0];
+      _tapOrderId = tap[1];
     }
     final manual = prefs.getString(_kManual);
     if (manual != null) {
@@ -363,6 +373,80 @@ class AppStore extends ChangeNotifier {
 
   /// Wpisy z danego dnia w kolejności wykonania.
   List<HistoryEntry> historyOf(String day) => _history[day] ?? const [];
+
+  /// Czy order powstał z kliknięć „+1 pick”.
+  static bool isTapOrder(String id) => id.startsWith('Q');
+
+  /// Bieżący order licznika; null, gdy zakończony albo z innego dnia.
+  String? get tapOrderId =>
+      _tapOrderId.isNotEmpty && _tapOrderDay == dayKey(DateTime.now())
+          ? _tapOrderId
+          : null;
+
+  /// Liczba picków w bieżącym orderze licznika.
+  int get tapCount {
+    final id = tapOrderId;
+    return id == null
+        ? 0
+        : historyOf(_tapOrderDay).where((e) => e.slipId == id).length;
+  }
+
+  void _setTapOrder(String id, String day) {
+    _tapOrderId = id;
+    _tapOrderDay = day;
+    _prefs?.setString(_kTapOrder, '$day|$id');
+  }
+
+  /// Dodaje jeden pick z bieżącą godziną; w razie potrzeby zaczyna order.
+  void addTap() {
+    final now = DateTime.now();
+    final day = dayKey(now);
+    final ms = now.microsecondsSinceEpoch.toRadixString(36);
+    var id = tapOrderId;
+    if (id == null) {
+      var last = 0;
+      for (final e in historyOf(day)) {
+        final m = RegExp(r'^Mały order (\d{1,6})$')
+            .firstMatch(slipTitleOrEmpty(e.slipId));
+        final n = m == null ? 0 : int.parse(m.group(1)!);
+        if (n > last) last = n;
+      }
+      id = 'Q$ms';
+      _slipTitles[id] = 'Mały order ${last + 1}';
+      _saveSlipTitles();
+      _setTapOrder(id, day);
+    }
+    _insertHistory([
+      HistoryEntry(
+        time: now,
+        slipId: id,
+        lineId: ms,
+        location: '',
+        materialId: '',
+        quantity: 0,
+        uom: 'CS',
+      ),
+    ]);
+    notifyListeners();
+  }
+
+  /// Cofa ostatnie kliknięcie „+1 pick”.
+  void undoTap() {
+    final id = tapOrderId;
+    final entries = _history[_tapOrderDay];
+    if (id == null || entries == null) return;
+    final i = entries.lastIndexWhere((e) => e.slipId == id);
+    if (i < 0) return;
+    entries.removeAt(i);
+    _saveHistoryDay(_tapOrderDay);
+    notifyListeners();
+  }
+
+  /// Zamyka order – następne kliknięcie zacznie nowy.
+  void finishTapOrder() {
+    _setTapOrder('', '');
+    notifyListeners();
+  }
 
   /// Godziny orderu dodanego ręcznie; null dla zwykłego pick slipu.
   ManualOrder? manualOrder(String id) => _manual[id];

@@ -118,11 +118,15 @@ class _HistoryPageState extends State<HistoryPage> {
               ),
             ]),
             const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: () => _editManual(day),
-              icon: const Icon(Icons.add),
-              label: const Text('Dodaj ręcznie'),
-              style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
+            // Kliknięcie zapisuje bieżącą godzinę, więc licznik jest tylko dziś.
+            if (day == today) _TapCard(store: store),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () => _editManual(day),
+                icon: const Icon(Icons.playlist_add),
+                label: const Text('Dodaj cały order'),
+              ),
             ),
             const SizedBox(height: 12),
             if (entries.isEmpty)
@@ -168,7 +172,7 @@ class _HistoryPageState extends State<HistoryPage> {
 
   Future<void> _delete(String id, String day) async {
     final store = widget.store;
-    final manual = store.manualOrder(id) != null;
+    final manual = store.manualOrder(id) != null || AppStore.isTapOrder(id);
     final n = store.historyOf(day).where((e) => e.slipId == id).length;
     final ok = await showDialog<bool>(
       context: context,
@@ -220,6 +224,73 @@ class _HistoryPageState extends State<HistoryPage> {
       ),
     );
     if (picked != null && mounted) setState(() => _day = picked);
+  }
+}
+
+/// Licznik: jedno kliknięcie = jeden pick z bieżącą godziną.
+class _TapCard extends StatelessWidget {
+  const _TapCard({required this.store});
+  final AppStore store;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final id = store.tapOrderId;
+    final count = store.tapCount;
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(children: [
+              Expanded(
+                child: Text(
+                  id == null
+                      ? 'Mały order'
+                      : '${store.slipTitle(id)}: $count',
+                  style: t.titleMedium,
+                ),
+              ),
+              if (id != null)
+                IconButton(
+                  tooltip: 'Zmień numer',
+                  icon: const Icon(Icons.edit_outlined),
+                  onPressed: () => editSlipNumber(context, store,
+                      slipId: id, current: store.slipTitleOrEmpty(id)),
+                ),
+            ]),
+            const SizedBox(height: 8),
+            FilledButton.icon(
+              onPressed: store.addTap,
+              icon: const Icon(Icons.add),
+              label: const Text('1 pick'),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, 64),
+                textStyle: t.titleLarge,
+              ),
+            ),
+            if (id != null)
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  TextButton.icon(
+                    onPressed: count > 0 ? store.undoTap : null,
+                    icon: const Icon(Icons.undo),
+                    label: const Text('Cofnij pick'),
+                  ),
+                  TextButton.icon(
+                    onPressed: count > 0 ? store.finishTapOrder : null,
+                    icon: const Icon(Icons.check),
+                    label: const Text('Zakończ'),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -389,6 +460,7 @@ class _SlipsCard extends StatelessWidget {
     final m = store.manualOrder(id);
     return m == null
         ? '${_hm(list.first.time)}–${_hm(list.last.time)}'
+            '${AppStore.isTapOrder(id) ? ' · dodane ręcznie' : ''}'
         : '${_hm(m.from)}–${_hm(m.to)} · dodane ręcznie';
   }
 
